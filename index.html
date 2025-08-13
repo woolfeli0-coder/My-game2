@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>Sky Hopper</title>
+
+<!-- iOS add-to-home enhancements -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+
+<link rel="manifest" href="manifest.webmanifest">
+<style>
+  :root{ --bg:#0e1220; --panel:#111733; --ui:#e8eef9; --accent:#59c9ff; --danger:#ff6b6b; --good:#ffd84d;}
+  html,body{height:100%;margin:0;background:var(--bg);color:var(--ui);font-family: -apple-system, system-ui, Segoe UI, Roboto, Helvetica, Arial, sans-serif}
+  .wrap{display:flex;flex-direction:column;align-items:center;gap:10px;padding:14px}
+  h1{font-size:1.2rem;margin:6px 0 0 0;letter-spacing:.5px}
+  .hud{display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:center}
+  .tag{padding:6px 10px;background:var(--panel);border:1px solid #1b2349;border-radius:999px}
+  button{cursor:pointer;border:0;border-radius:10px;padding:8px 12px;background:var(--accent);color:#062033;font-weight:700}
+  canvas{background:#0a0f22;border:1px solid #1a2142;border-radius:14px;touch-action:none}
+  .footer{opacity:.75;font-size:.9rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Sky Hopper</h1>
+  <div class="hud">
+    <div class="tag">Score: <span id="score">0</span></div>
+    <div class="tag">Best: <span id="best">0</span></div>
+    <div class="tag">Lives: <span id="lives">3</span></div>
+    <button id="restart">Restart (↻)</button>
+    <div class="tag">Tap anywhere to jump • Two‑finger tap = pause</div>
+  </div>
+  <canvas id="game" width="720" height="480"></canvas>
+  <div class="footer">Survive as long as you can. Avoid red blocks, grab ★ for bonus.</div>
+</div>
+
+<script>
+(() => {
+  // ——— DOM
+  const cvs = document.getElementById('game');
+  const ctx = cvs.getContext('2d');
+  const scoreEl = document.getElementById('score');
+  const bestEl  = document.getElementById('best');
+  const livesEl = document.getElementById('lives');
+  const restartBtn = document.getElementById('restart');
+
+  // ——— Responsive (keeps aspect, mobile-friendly)
+  function fit() {
+    const maxW = Math.min(window.innerWidth - 24, 900);
+    const w = maxW, h = Math.round(w / (cvs.width/cvs.height));
+    cvs.style.width = w+'px'; cvs.style.height = h+'px';
+  }
+  window.addEventListener('resize', fit); fit();
+
+  // ——— Utils
+  const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
+  const rand  = (a,b)=>a + Math.random()*(b-a);
+  const now   = ()=>performance.now();
+
+  // ——— Game state
+  const S = {
+    running: true,
+    over: false,
+    score: 0,
+    best: Number(localStorage.getItem('sky_best')||0),
+    lives: 3,
+    t0: now(),
+    last: now(),
+    speed: 210,
+    gravity: 1400,
+    jumpV: -520,
+    groundY: 420,
+    player: {x:120,y:420,w:28,h:28,vy:0,jumps:0},
+    obstacles: [],
+    stars: [],
+    nextObs: 0,
+    nextStar: 0,
+  };
+  bestEl.textContent = S.best;
+
+  // ——— Input (tap/space/arrow)
+  let paused = false;
+  function jump() {
+    if (S.over || paused) return;
+    const p = S.player;
+    const grounded = p.y >= S.groundY - p.h;
+    if (grounded) { p.vy = S.jumpV; p.jumps = 1; }
+    else if (p.jumps === 1) { // one mid‑air jump
+      p.vy = S.jumpV*0.92; p.jumps = 2;
+    }
+  }
+  function togglePause(){ if (!S.over){ paused=!paused; } }
+  window.addEventListener('keydown', e=>{
+    if (e.code==='Space' || e.code==='ArrowUp') jump();
+    if (e.key==='p' || e.key==='P') togglePause();
+    if (e.key==='r' || e.key==='R') restart();
+  });
+
+  // Touch: single‑finger tap = jump, two‑finger tap = pause
+  let touchStartCount = 0, touchTimer=null;
+  cvs.addEventListener('touchstart', e=>{
+    touchStartCount = e.touches.length;
+    clearTimeout(touchTimer);
+    touchTimer = setTimeout(()=>{
+      if (touchStartCount>=2) togglePause();
+      else jump();
+    }, 0);
+  }, {passive:true});
+
+  // ——— Spawning
+  function spawnObstacle() {
+    const h = rand(24, 60);
+    const w = rand(24, 50);
+    S.obstacles.push({x:cvs.width + 10, y:S.groundY - h, w, h, hit:false});
+    S.nextObs = now() + rand(650, 1100)/ (1 + S.score/600); // faster over time
+  }
+  function spawnStar() {
+    S.stars.push({x:cvs.width+10, y: rand(220, S.groundY-90), r:10});
+    S.nextStar = now() + rand(1200,1800);
+  }
+
+  // ——— Collision helpers
+  function rectsOverlap(a,b){
+    return a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y;
+  }
+  function playerCircleOverlap(p, c){
+    const cx = clamp(c.x, p.x, p.x+p.w);
+    const cy = clamp(c.y, p.y, p.y+p.h);
+    const dx = c.x - cx, dy = c.y - cy;
+    return dx*dx + dy*dy <= c.r*c.r;
+  }
+
+  // ——— Restart
+  function restart() {
+    Object.assign(S, {
+      running:true, over:false, score:0, lives:3, t0:now(), last:now(),
+      speed:210, obstacles:[], stars:[], nextObs:0, nextStar:0,
+      player:{x:120,y:420,w:28,h:28,vy:0,jumps:0}
+    });
+    scoreEl.textContent = 0; livesEl.textContent = 3; paused=false;
+  }
+  restartBtn.addEventListener('click', restart);
+
+  // ——— Draw helpers
+  function drawGround(){
+    ctx.fillStyle = '#0b132b';
+    ctx.fillRect(0,S.groundY,cvs.width,cvs.height-S.groundY);
+    // subtle horizon
+    ctx.strokeStyle = '#18224a';
+    ctx.beginPath(); ctx.moveTo(0,S.groundY+.5); ctx.lineTo(cvs.width,S.groundY+.5); ctx.stroke();
+  }
+  function drawPlayer(){
+    const p=S.player;
+    ctx.fillStyle = S.over ? '#777' : '#59c9ff';
+    ctx.fillRect(Math.round(p.x), Math.round(p.y), p.w, p.h);
+    // simple face
+    ctx.fillStyle='#062033';
+    ctx.fillRect(p.x+6,p.y+8,4,4); ctx.fillRect(p.x+18,p.y+8,4,4);
+  }
+  function drawObstacle(o){
+    ctx.fillStyle = '#ff6b6b';
+    ctx.fillRect(Math.round(o.x),Math.round(o.y),o.w,o.h);
+  }
+  function drawStar(s){
+    ctx.fillStyle = '#ffd84d';
+    ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI*2); ctx.fill();
+  }
+  function drawOverlay(text, sub='Tap to jump'){
+    ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(0,0,cvs.width,cvs.height);
+    ctx.fillStyle = '#e8eef9'; ctx.textAlign='center';
+    ctx.font='700 32px system-ui'; ctx.fillText(text, cvs.width/2, cvs.height/2 - 8);
+    ctx.font='500 16px system-ui'; ctx.fillText(sub, cvs.width/2, cvs.height/2 + 20);
+  }
+
+  // ——— Loop
+  function loop(t){
+    const dt = Math.min(40, t - S.last)/1000; // clamp delta
+    S.last = t;
+
+    // update
+    if (!paused && !S.over){
+      S.score += dt*60; // points per second
+      scoreEl.textContent = Math.floor(S.score);
+
+      // difficulty ramps
+      S.speed = 210 + Math.min(260, S.score*0.6);
+
+      // player physics
+      const p=S.player;
+      p.vy += S.gravity*dt;
+      p.y += p.vy*dt;
+      if (p.y >= S.groundY - p.h){ p.y = S.groundY - p.h; p.vy = 0; p.jumps = 0; }
+
+      // spawns
+      if (now() >= S.nextObs) spawnObstacle();
+      if (now() >= S.nextStar) spawnStar();
+
+      // move things
+      const vx = -S.speed*dt;
+      S.obstacles.forEach(o=>o.x += vx);
+      S.stars.forEach(s=>s.x += vx);
+
+      // collisions
+      for (const o of S.obstacles){
+        if (!o.hit && rectsOverlap({x:p.x,y:p.y,w:p.w,h:p.h}, o)){
+          o.hit = true; S.lives -= 1; livesEl.textContent = S.lives;
+          // small knock
+          p.vy = -260;
+          if (S.lives<=0){ S.over=true; }
+        }
+      }
+      for (let i=S.stars.length-1;i>=0;i--){
+        const s=S.stars[i];
+        if (playerCircleOverlap({x:p.x,y:p.y,w:p.w,h:p.h}, s)){
+          S.score += 50; S.stars.splice(i,1);
+        } else if (s.x < -30){ S.stars.splice(i,1); }
+      }
+
+      // cleanup obstacles
+      S.obstacles = S.obstacles.filter(o=>o.x>-80);
+    }
+
+    // draw
+    ctx.clearRect(0,0,cvs.width,cvs.height);
+    // parallax sky
+    const grd = ctx.createLinearGradient(0,0,0,cvs.height);
+    grd.addColorStop(0,'#0e1328'); grd.addColorStop(1,'#0c1022');
+    ctx.fillStyle = grd; ctx.fillRect(0,0,cvs.width,cvs.height);
+    drawGround();
+    S.stars.forEach(drawStar);
+    S.obstacles.forEach(drawObstacle);
+    drawPlayer();
+
+    if (paused) drawOverlay('Paused','Two‑finger tap to resume');
+    if (S.over){
+      if (S.score > S.best){ S.best = Math.floor(S.score); localStorage.setItem('sky_best', S.best); }
+      bestEl.textContent = S.best;
+      drawOverlay('Game Over', 'Tap ↻ or press R to restart');
+    }
+
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+
+  // Service worker
+  if ('serviceWorker' in navigator){
+    window.addEventListener('load', ()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
+  }
+})();
+</script>
+</body>
+</html>
