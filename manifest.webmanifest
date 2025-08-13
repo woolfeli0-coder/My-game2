@@ -1,0 +1,9 @@
+{
+  "name": "Sky Hopper",
+  "short_name": "Hopper",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0e1220",
+  "theme_color": "#0e1220",
+  "icons": []
+}
